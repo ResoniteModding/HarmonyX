@@ -239,7 +239,7 @@ namespace HarmonyLib
 					try
 					{
 						// Reject invalid runtime-async patches before they reach the stored PatchInfo
-						PatchFunctions.ValidateRuntimeAsyncResults(job.original,
+						PatchFunctions.ValidateRuntimeAsyncPatchSet(job.original,
 							job.prefixes.Select(prefix => prefix.method),
 							job.postfixes.Select(postfix => postfix.method),
 							job.finalizers.Select(finalizer => finalizer.method));

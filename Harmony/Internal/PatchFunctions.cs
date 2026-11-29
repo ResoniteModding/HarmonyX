@@ -22,112 +22,130 @@ namespace HarmonyLib
 	{
 		/// <summary>Refuses runtime-async patch signatures that cannot exchange a result</summary>
 		/// <param name="original">Method to be patched</param>
+		/// <param name="prefix">Prefix patch</param>
+		/// <param name="postfix">Postfix patch</param>
+		/// <param name="finalizer">Finalizer patch</param>
+		///
+		internal static void ValidateRuntimeAsyncPatchSet(MethodBase original, HarmonyMethod prefix, HarmonyMethod postfix, HarmonyMethod finalizer)
+			=> ValidateRuntimeAsyncPatchSet(original, AsPatchMethods(prefix), AsPatchMethods(postfix), AsPatchMethods(finalizer));
+
+		/// <summary>Refuses runtime-async patch signatures that cannot exchange a result</summary>
+		/// <param name="original">Method to be patched</param>
 		/// <param name="prefixes">Prefix patches</param>
 		/// <param name="postfixes">Postfix patches</param>
 		/// <param name="finalizers">Finalizer patches</param>
 		/// <param name="includeRegisteredPrefixes">Also compare against prefixes already registered on the original</param>
 		///
-		internal static void ValidateRuntimeAsyncResults(MethodBase original, IEnumerable<MethodInfo> prefixes, IEnumerable<MethodInfo> postfixes, IEnumerable<MethodInfo> finalizers, bool includeRegisteredPrefixes = true)
+		internal static void ValidateRuntimeAsyncPatchSet(MethodBase original, IEnumerable<MethodInfo> prefixes, IEnumerable<MethodInfo> postfixes, IEnumerable<MethodInfo> finalizers, bool includeRegisteredPrefixes = true)
 		{
 			if (!AccessTools.IsRuntimeAsync(original)) return;
 
-			var newPrefixes = prefixes is null ? new MethodInfo[0] : prefixes.Where(prefix => prefix is not null).ToArray();
+			var newPrefixes = AsMethodArray(prefixes);
+			var newPostfixes = AsMethodArray(postfixes);
+			var newFinalizers = AsMethodArray(finalizers);
+
 			foreach (var prefix in newPrefixes)
 			{
-				ValidateRuntimeAsyncPrefix(original, prefix);
-				ValidateRuntimeAsyncResult(original, prefix, HarmonyPatchType.Prefix);
+				ValidateRuntimeAsyncPrefixReturnType(original, prefix);
+				ValidateAwaitableResultParameters(original, prefix, HarmonyPatchType.Prefix);
 			}
 
-			var allPrefixes = includeRegisteredPrefixes
-				? (original.GetPatchInfo()?.prefixes.Select(patch => patch.PatchMethod) ?? Enumerable.Empty<MethodInfo>()).Concat(newPrefixes)
+			var prefixesToCheck = includeRegisteredPrefixes
+				? GetRegisteredPrefixes(original).Concat(newPrefixes)
 				: newPrefixes;
-			GetRuntimeAsyncResultChannelType(original, allPrefixes);
+			RequireConsistentPrefixResultChannel(original, prefixesToCheck);
 
-			foreach (var postfix in postfixes ?? Enumerable.Empty<MethodInfo>())
-				ValidateRuntimeAsyncResult(original, postfix, HarmonyPatchType.Postfix);
-			foreach (var finalizer in finalizers ?? Enumerable.Empty<MethodInfo>())
-				ValidateRuntimeAsyncResult(original, finalizer, HarmonyPatchType.Finalizer);
+			foreach (var postfix in newPostfixes)
+				ValidateAwaitableResultParameters(original, postfix, HarmonyPatchType.Postfix);
+			foreach (var finalizer in newFinalizers)
+				ValidateAwaitableResultParameters(original, finalizer, HarmonyPatchType.Finalizer);
 		}
 
-		/// <summary>Gets the awaitable __result channel shared by all prefixes, rejecting conflicting types</summary>
+		static IEnumerable<MethodInfo> AsPatchMethods(HarmonyMethod patch)
+			=> patch?.method is null ? Enumerable.Empty<MethodInfo>() : new[] { patch.method };
+
+		static MethodInfo[] AsMethodArray(IEnumerable<MethodInfo> methods)
+			=> methods is null ? new MethodInfo[0] : methods.Where(method => method is not null).ToArray();
+
+		static IEnumerable<MethodInfo> GetRegisteredPrefixes(MethodBase original)
+			=> (original.GetPatchInfo()?.prefixes.Select(patch => patch.PatchMethod) ?? Enumerable.Empty<MethodInfo>())
+				.Where(prefix => prefix is not null);
+
+		/// <summary>Rejects prefixes that use different awaitable __result channel types</summary>
 		/// <param name="original">Method to be patched</param>
 		/// <param name="prefixes">Prefix patches to inspect</param>
-		/// <returns>The awaitable type used as the shared __result channel, or null when no prefix declares one</returns>
 		///
-		static Type GetRuntimeAsyncResultChannelType(MethodBase original, IEnumerable<MethodInfo> prefixes)
+		static void RequireConsistentPrefixResultChannel(MethodBase original, IEnumerable<MethodInfo> prefixes)
 		{
 			Type channelType = null;
 			MethodInfo channelPatch = null;
+
 			foreach (var prefix in prefixes)
 			{
-				if (prefix is null) continue;
+				foreach (var result in GetAwaitableResultParameters(prefix))
+				{
+					if (channelType is not null && channelType != result.awaitableType)
+						throw new InvalidHarmonyPatchArgumentException(
+							$"Prefix {prefix.FullDescription()} declares {result.awaitableType.FullName} __result, but prefix {channelPatch.FullDescription()} declares {channelType.FullName} __result",
+							original, prefix);
 
-				var resultParameter = prefix.GetParameters().FirstOrDefault(parameter => parameter.Name == "__result");
-				if (resultParameter is null) continue;
-
-				var parameterType = resultParameter.ParameterType.IsByRef
-					? resultParameter.ParameterType.GetElementType()
-					: resultParameter.ParameterType;
-				if (AccessTools.GetAwaitableType(parameterType, out _) == AccessTools.AwaitableType.None) continue;
-
-				if (channelType is not null && channelType.FullName != parameterType.FullName)
-					throw new InvalidHarmonyPatchArgumentException(
-						$"Prefix {prefix.FullDescription()} declares {parameterType.FullName} __result, but prefix {channelPatch.FullDescription()} declares {channelType.FullName} __result",
-						original, prefix);
-
-				channelType = parameterType;
-				channelPatch = prefix;
+					channelType = result.awaitableType;
+					channelPatch = prefix;
+				}
 			}
-			return channelType;
 		}
 
-
-		static void ValidateRuntimeAsyncResult(MethodBase original, MethodInfo method, HarmonyPatchType role)
+		static void ValidateAwaitableResultParameters(MethodBase original, MethodInfo method, HarmonyPatchType role)
 		{
-			if (method is null) return;
-
 			var returnType = AccessTools.GetIlReturnType(original);
-			foreach (var parameter in method.GetParameters())
+			foreach (var result in GetAwaitableResultParameters(method))
 			{
-				if (parameter.Name != "__result") continue;
-
-				var parameterType = parameter.ParameterType.IsByRef
-					? parameter.ParameterType.GetElementType()
-					: parameter.ParameterType;
-				if (AccessTools.GetAwaitableType(parameterType, out var valueType) == AccessTools.AwaitableType.None) continue;
-
 				if (role == HarmonyPatchType.Prefix)
 				{
-					if (!parameter.ParameterType.IsByRef)
+					if (!result.parameter.ParameterType.IsByRef)
 						throw new InvalidHarmonyPatchArgumentException(
-							$"Prefix patch {method.FullDescription()} declares __result as {parameterType.FullName}; declare it as ref {parameterType.FullName} __result",
+							$"Prefix patch {method.FullDescription()} declares __result as {result.awaitableType.FullName}; declare it as ref {result.awaitableType.FullName} __result",
 							original, method);
 					if (returnType == typeof(void))
 					{
-						if (valueType is not null)
+						if (result.awaitedValueType is not null)
 							throw new InvalidHarmonyPatchArgumentException(
 								$"{original.FullDescription()} returns void; remove the __result parameter from prefix {method.FullDescription()}",
 								original, method);
 						continue;
 					}
-					if (valueType is null || !returnType.IsAssignableFrom(valueType))
+					if (result.awaitedValueType is null || !returnType.IsAssignableFrom(result.awaitedValueType))
 						throw new InvalidHarmonyPatchArgumentException(
-							$"Cannot assign {parameterType.FullName} to __result of {original.FullDescription()}; declare ref Task<{returnType.FullName}> __result",
+							$"Cannot assign {result.awaitableType.FullName} to __result of {original.FullDescription()}; declare ref Task<{returnType.FullName}> __result",
 							original, method);
 					continue;
 				}
 
 				throw new InvalidHarmonyPatchArgumentException(
 					returnType == typeof(void)
-						? $"Runtime-async methods do not materialize their {parameterType.FullName}; remove the __result parameter"
-						: $"Runtime-async methods do not materialize their {parameterType.FullName}; declare __result as {returnType.FullName}",
+						? $"Runtime-async methods do not materialize their {result.awaitableType.FullName}; remove the __result parameter"
+						: $"Runtime-async methods do not materialize their {result.awaitableType.FullName}; declare __result as {returnType.FullName}",
 					original, method);
 			}
 		}
 
-		static void ValidateRuntimeAsyncPrefix(MethodBase original, MethodInfo method)
+		static IEnumerable<(ParameterInfo parameter, Type awaitableType, Type awaitedValueType)> GetAwaitableResultParameters(MethodInfo method)
 		{
-			if (method is null) return;
+			foreach (var (parameter, realName) in method.GetParametersWithRealNames())
+			{
+				if (realName != "__result") continue;
+
+				var awaitableType = parameter.ParameterType.IsByRef
+					? parameter.ParameterType.GetElementType()
+					: parameter.ParameterType;
+				if (AccessTools.GetAwaitableType(awaitableType, out var awaitedValueType) == AccessTools.AwaitableType.None) continue;
+
+				yield return (parameter, awaitableType, awaitedValueType);
+			}
+		}
+
+		static void ValidateRuntimeAsyncPrefixReturnType(MethodBase original, MethodInfo method)
+		{
 			if (AccessTools.GetAwaitableType(method.ReturnType, out _) == AccessTools.AwaitableType.None) return;
 
 			throw new InvalidHarmonyPatchArgumentException(

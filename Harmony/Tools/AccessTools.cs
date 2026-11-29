@@ -34,20 +34,6 @@ namespace HarmonyLib
 	{
 		private static Type[] allTypesCached = null;
 
-		private const string TaskTypeName = "System.Threading.Tasks.Task";
-		private const string TaskOfTTypeName = "System.Threading.Tasks.Task`1";
-		private const string ValueTaskTypeName = "System.Threading.Tasks.ValueTask";
-		private const string ValueTaskOfTTypeName = "System.Threading.Tasks.ValueTask`1";
-
-		internal enum AwaitableType
-		{
-			None,
-			Task,
-			TaskOfT,
-			ValueTask,
-			ValueTaskOfT
-		}
-
 		/// <summary>Shortcut for <see cref="BindingFlags"/> to simplify the use of reflections and make it work for any access level</summary>
 		///
 		public static readonly BindingFlags all = BindingFlags.Public // This should be a const, but changing from static (readonly) to const breaks binary compatibility.
@@ -983,10 +969,25 @@ namespace HarmonyLib
 				// MethodImplAttributes.Async does not exist in every target framework Harmony supports
 				return (method.GetMethodImplementationFlags() & (System.Reflection.MethodImplAttributes)RuntimeAsync.AsyncIl) != 0;
 			}
-			catch (NotSupportedException)
+			catch
 			{
+				// Dynamic and unsupported methods are not runtime-async; keep the original detection behavior.
 				return false;
 			}
+		}
+
+		private const string TaskTypeName = "System.Threading.Tasks.Task";
+		private const string TaskOfTTypeName = "System.Threading.Tasks.Task`1";
+		private const string ValueTaskTypeName = "System.Threading.Tasks.ValueTask";
+		private const string ValueTaskOfTTypeName = "System.Threading.Tasks.ValueTask`1";
+
+		internal enum AwaitableType
+		{
+			None,
+			Task,
+			TaskOfT,
+			ValueTask,
+			ValueTaskOfT
 		}
 
 		internal static AwaitableType GetAwaitableType(Type type, out Type resultType)

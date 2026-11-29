@@ -124,7 +124,7 @@ public class HarmonyManipulator
 		il = new ILEmitter(ctx.IL);
 		SortPatches();
 
-		PatchFunctions.ValidateRuntimeAsyncResults(original,
+		PatchFunctions.ValidateRuntimeAsyncPatchSet(original,
 			prefixes.Select(patch => patch.method),
 			postfixes.Select(patch => patch.method),
 			finalizers.Select(patch => patch.method),
@@ -434,7 +434,7 @@ public class HarmonyManipulator
 			// Collect state and arg variables
 			foreach (var nfix in auxMethods)
 			{
-				var parametersToRealNames = ParametersWithRealNames(nfix.method);
+				var parametersToRealNames = nfix.method.GetParametersWithRealNames();
 				var argsParameterWithRealName = parametersToRealNames.FirstOrDefault(p => p.realName == ArgsArrayVar);
 
 				if (argsParameterWithRealName.param != null)
@@ -962,7 +962,7 @@ public class HarmonyManipulator
 		var isInstance = original.IsStatic is false;
 		var originalParameters = original.GetParameters();
 		var originalParameterNames = originalParameters.Select(p => p.Name).ToArray();
-		var parametersWithRealNames = ParametersWithRealNames(patch);
+		var parametersWithRealNames = patch.GetParametersWithRealNames();
 		var originalType = original.DeclaringType;
 
 		// check for passthrough using first parameter (which must have same type as return type)
@@ -1300,21 +1300,6 @@ public class HarmonyManipulator
 					il.Emit(originalParameters[idx].ParameterType.GetCecilLoadOpCode());
 			}
 		}
-	}
-
-	private static List<(ParameterInfo param, string realName)> ParametersWithRealNames(MethodInfo method)
-	{
-		var baseArgs = method.GetArgumentAttributes();
-		if (method.DeclaringType is not null)
-			baseArgs = baseArgs.Union(method.DeclaringType.GetArgumentAttributes());
-
-		return method.GetParameters().Select(p =>
-		{
-			var arg = p.GetArgumentAttribute();
-			if (arg != null)
-				return (p, arg.OriginalName ?? p.Name);
-			return (p, baseArgs.GetRealName(p.Name, null) ?? p.Name);
-		}).ToList();
 	}
 
 	private class PatchContext

@@ -64,6 +64,7 @@ public class NativeDetourPatches : TestLogger
 	}
 
 #if NET11_0_OR_GREATER
+	// Covers the instance-to-static ABI mapping used by NativeDetourMethodPatcher for runtime-async support.
 	[Test]
 	public void Test_PatchInstanceMethod_WithForcedNativeDetour()
 	{

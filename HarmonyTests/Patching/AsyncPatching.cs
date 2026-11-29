@@ -1,6 +1,7 @@
 #if NET452_OR_GREATER || NETCOREAPP
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using HarmonyLib;
 using HarmonyLibTests.Assets;
@@ -46,6 +47,18 @@ namespace HarmonyLibTests.Patching
 			return null;
 		}
 
+		static void AssertPrefixNotRegistered(MethodBase target, MethodInfo prefix)
+		{
+			var registered = Harmony.GetPatchInfo(target)?.Prefixes.Select(p => p.PatchMethod).ToArray() ?? [];
+			CollectionAssert.DoesNotContain(registered, prefix);
+		}
+
+		static void AssertPostfixNotRegistered(MethodBase target, MethodInfo postfix)
+		{
+			var registered = Harmony.GetPatchInfo(target)?.Postfixes.Select(p => p.PatchMethod).ToArray() ?? [];
+			CollectionAssert.DoesNotContain(registered, postfix);
+		}
+
 		[Test]
 		public void Test_ClassicAsyncPostfix_ChainsResult()
 		{
@@ -60,9 +73,27 @@ namespace HarmonyLibTests.Patching
 		}
 
 #if NET11_0_OR_GREATER
+		static void AssertUnassignedChannelDefaultsToZero(MethodBase target, MethodInfo channelPrefix, Func<Task<int>> invoke)
+		{
+			AsyncTargets.Reset();
+			var instance = new Harmony($"test.async.unassigned.{channelPrefix.DeclaringType?.Name}");
+			try
+			{
+				instance.Patch(target, prefix: new HarmonyMethod(channelPrefix));
+				instance.Patch(target, prefix: new HarmonyMethod(AccessTools.Method(typeof(AsyncSkipPrefix), nameof(AsyncSkipPrefix.Prefix))));
+
+				Assert.AreEqual(0, invoke().GetAwaiter().GetResult());
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
 		[TestCase(typeof(AsyncRefTaskOfTResultPatch), nameof(AsyncTargets.RefSumAsync))]
 		[TestCase(typeof(AsyncRefTaskResultPatch), nameof(AsyncTargets.DoRefAsync))]
 		[TestCase(typeof(AsyncRefValueTaskOfTResultPatch), nameof(AsyncTargets.RefSumValueAsync))]
+		[TestCase(typeof(AsyncAliasedAwaitableResultPostfixPatch), nameof(AsyncTargets.SumAsync))]
 		public void Test_AwaitableRefResult_IsRejected(Type patchType, string targetName)
 		{
 			var target = AccessTools.Method(typeof(AsyncTargets), targetName);
@@ -73,8 +104,7 @@ namespace HarmonyLibTests.Patching
 
 			StringAssert.Contains("do not materialize", exception.Message);
 
-			var registered = Harmony.GetPatchInfo(target)?.Postfixes.Select(p => p.PatchMethod).ToArray() ?? [];
-			CollectionAssert.DoesNotContain(registered, postfix);
+			AssertPostfixNotRegistered(target, postfix);
 		}
 
 		[Test]
@@ -219,8 +249,7 @@ namespace HarmonyLibTests.Patching
 				new Harmony("test.async.invalidresult.patchall").PatchAll(typeof(AsyncInvalidResultPrefixPatch)));
 
 			StringAssert.Contains("only `bool` or `void`", exception.Message);
-			var registered = Harmony.GetPatchInfo(target)?.Prefixes.Select(p => p.PatchMethod).ToArray() ?? [];
-			CollectionAssert.DoesNotContain(registered, prefix);
+			AssertPrefixNotRegistered(target, prefix);
 		}
 
 		[Test]
@@ -299,14 +328,15 @@ namespace HarmonyLibTests.Patching
 			}
 		}
 
-		[Test]
-		public void Test_ConflictingAwaitablePrefixResults_RejectedBeforeRegistration()
+		[TestCase(typeof(AsyncRefValueTaskOnTaskPrefix))]
+		[TestCase(typeof(AsyncAliasedValueTaskPrefixPatch))]
+		public void Test_ConflictingAwaitablePrefixResults_RejectedBeforeRegistration(Type secondPatchType)
 		{
 			AsyncTargets.Reset();
 			var target = AccessTools.Method(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync));
 			var first = AccessTools.Method(typeof(AsyncRefTaskPrefix), nameof(AsyncRefTaskPrefix.Prefix));
-			var second = AccessTools.Method(typeof(AsyncRefValueTaskOnTaskPrefix), nameof(AsyncRefValueTaskOnTaskPrefix.Prefix));
-			var instance = new Harmony("test.async.conflict");
+			var second = AccessTools.Method(secondPatchType, nameof(AsyncRefTaskPrefix.Prefix));
+			var instance = new Harmony($"test.async.conflict.{secondPatchType.Name}");
 			try
 			{
 				instance.Patch(target, prefix: new HarmonyMethod(first));
@@ -315,8 +345,7 @@ namespace HarmonyLibTests.Patching
 					instance.Patch(target, prefix: new HarmonyMethod(second)));
 
 				StringAssert.Contains("__result", exception.Message);
-				var registered = Harmony.GetPatchInfo(target)?.Prefixes.Select(p => p.PatchMethod).ToArray() ?? [];
-				CollectionAssert.DoesNotContain(registered, second);
+				AssertPrefixNotRegistered(target, second);
 				Assert.AreEqual(100, AsyncTargets.SumAsync(2, 3).GetAwaiter().GetResult());
 			}
 			finally
@@ -326,23 +355,33 @@ namespace HarmonyLibTests.Patching
 		}
 
 		[Test]
-		public void Test_UnassignedAwaitablePrefix_DefaultsResultWhenSkipped()
+		public void Test_ConflictingPrefixes_OnPatchAll_RejectedBeforeRegistration()
 		{
-			AsyncTargets.Reset();
 			var target = AccessTools.Method(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync));
-			var instance = new Harmony("test.async.unassigned");
-			try
-			{
-				instance.Patch(target, prefix: new HarmonyMethod(AccessTools.Method(typeof(AsyncRefTaskUnassignedPrefix), nameof(AsyncRefTaskUnassignedPrefix.Prefix))));
-				instance.Patch(target, prefix: new HarmonyMethod(AccessTools.Method(typeof(AsyncSkipPrefix), nameof(AsyncSkipPrefix.Prefix))));
+			var first = AccessTools.Method(typeof(AsyncConflictingPrefixesPatch), "First");
+			var second = AccessTools.Method(typeof(AsyncConflictingPrefixesPatch), "Second");
 
-				Assert.AreEqual(0, AsyncTargets.SumAsync(2, 3).GetAwaiter().GetResult());
-			}
-			finally
-			{
-				instance.UnpatchSelf();
-			}
+			var exception = AssertRejected(() =>
+				new Harmony("test.async.conflict.patchall").PatchAll(typeof(AsyncConflictingPrefixesPatch)));
+
+			StringAssert.Contains("__result", exception.Message);
+			AssertPrefixNotRegistered(target, first);
+			AssertPrefixNotRegistered(target, second);
 		}
+
+		[Test]
+		public void Test_UnassignedAwaitablePrefix_DefaultsResultWhenSkipped()
+			=> AssertUnassignedChannelDefaultsToZero(
+				AccessTools.Method(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync)),
+				AccessTools.Method(typeof(AsyncRefTaskUnassignedPrefix), nameof(AsyncRefTaskUnassignedPrefix.Prefix)),
+				() => AsyncTargets.SumAsync(2, 3));
+
+		[Test]
+		public void Test_UnassignedValueTaskPrefix_DefaultsResultWhenSkipped()
+			=> AssertUnassignedChannelDefaultsToZero(
+				AccessTools.Method(typeof(AsyncTargets), nameof(AsyncTargets.SumValueAsync)),
+				AccessTools.Method(typeof(AsyncRefValueTaskUnassignedPrefix), nameof(AsyncRefValueTaskUnassignedPrefix.Prefix)),
+				() => AsyncTargets.SumValueAsync(2, 3).AsTask());
 
 		[Test]
 		public void Test_AsyncRefVoidValueTaskPrefix_AwaitsAndSkipsOriginal()
@@ -355,7 +394,7 @@ namespace HarmonyLibTests.Patching
 
 				AsyncTargets.DoValueAsync().GetAwaiter().GetResult();
 
-				AssertEvents("prefix:valuetask");
+				AssertEvents("prefix:valuetask", "await:valuetask");
 			}
 			finally
 			{
@@ -363,18 +402,18 @@ namespace HarmonyLibTests.Patching
 			}
 		}
 
-		[Test]
-		public void Test_AwaitableResultPostfix_OnPatchAll_RejectedBeforeRegistration()
+		[TestCase(typeof(AsyncAwaitableResultPostfixPatch))]
+		[TestCase(typeof(AsyncAliasedAwaitableResultPostfixPatch))]
+		public void Test_AwaitableResultPostfix_OnPatchAll_RejectedBeforeRegistration(Type patchType)
 		{
 			var target = AccessTools.Method(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync));
-			var postfix = AccessTools.Method(typeof(AsyncAwaitableResultPostfixPatch), nameof(AsyncAwaitableResultPostfixPatch.Postfix));
+			var postfix = AccessTools.Method(patchType, "Postfix");
 
 			var exception = AssertRejected(() =>
-				new Harmony("test.async.awaitablepostfix.patchall").PatchAll(typeof(AsyncAwaitableResultPostfixPatch)));
+				new Harmony($"test.async.awaitablepostfix.patchall.{patchType.Name}").PatchAll(patchType));
 
 			StringAssert.Contains("do not materialize", exception.Message);
-			var registered = Harmony.GetPatchInfo(target)?.Postfixes.Select(p => p.PatchMethod).ToArray() ?? [];
-			CollectionAssert.DoesNotContain(registered, postfix);
+			AssertPostfixNotRegistered(target, postfix);
 		}
 
 		[Test]
@@ -466,8 +505,7 @@ namespace HarmonyLibTests.Patching
 				new Harmony("test.async.refstring.reject").Patch(target, prefix: new HarmonyMethod(prefix)));
 
 			StringAssert.Contains(typeof(int).FullName, exception.Message);
-			var registered = Harmony.GetPatchInfo(target)?.Prefixes.Select(p => p.PatchMethod).ToArray() ?? [];
-			CollectionAssert.DoesNotContain(registered, prefix);
+			AssertPrefixNotRegistered(target, prefix);
 		}
 
 		[Test]
@@ -480,8 +518,7 @@ namespace HarmonyLibTests.Patching
 				new Harmony("test.async.refpostfix.reject").Patch(target, postfix: new HarmonyMethod(postfix)));
 
 			StringAssert.Contains("do not materialize", exception.Message);
-			var registered = Harmony.GetPatchInfo(target)?.Postfixes.Select(p => p.PatchMethod).ToArray() ?? [];
-			CollectionAssert.DoesNotContain(registered, postfix);
+			AssertPostfixNotRegistered(target, postfix);
 		}
 
 			// MonoMod detours the runtime-async variant too (MonoMod PR 346, addresses issue 344), so the patch

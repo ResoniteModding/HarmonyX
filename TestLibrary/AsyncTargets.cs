@@ -41,7 +41,9 @@ public static class AsyncTargets
 
 	public static async ValueTask DoValueAsync()
 	{
+		Events.Add("original:start");
 		await Task.Yield();
+		Events.Add("original:end");
 	}
 #endif
 

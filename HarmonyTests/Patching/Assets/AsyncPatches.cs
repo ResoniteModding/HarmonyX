@@ -166,15 +166,55 @@ namespace HarmonyLibTests.Assets
 		public static void Postfix(ref Task<int> __result) { }
 	}
 
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync))]
+	public static class AsyncAliasedAwaitableResultPostfixPatch
+	{
+		public static void Postfix([HarmonyArgument("__result")] ref Task<int> result) { }
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync))]
+	public static class AsyncAliasedValueTaskPrefixPatch
+	{
+		public static bool Prefix([HarmonyArgument("__result")] ref ValueTask<int> result)
+		{
+			result = new ValueTask<int>(200);
+			return false;
+		}
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync))]
+	public static class AsyncConflictingPrefixesPatch
+	{
+		[HarmonyPrefix]
+		public static bool First(ref Task<int> __result)
+		{
+			__result = Task.FromResult(100);
+			return false;
+		}
+
+		[HarmonyPrefix]
+		public static bool Second(ref ValueTask<int> __result)
+		{
+			__result = new ValueTask<int>(200);
+			return false;
+		}
+	}
+
 	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.DoValueAsync))]
 	public static class AsyncRefVoidValueTaskPrefix
 	{
 		public static bool Prefix(ref ValueTask __result)
 		{
 			AsyncTargets.Events.Add("prefix:valuetask");
-			__result = ValueTask.CompletedTask;
+			__result = new ValueTask(Task.Run(() => AsyncTargets.Events.Add("await:valuetask")));
 			return false;
 		}
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumValueAsync))]
+	public static class AsyncRefValueTaskUnassignedPrefix
+	{
+		public static bool Prefix(ref ValueTask<int> __result) => true;
 	}
 
 #endif
