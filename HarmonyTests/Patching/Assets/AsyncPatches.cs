@@ -2,6 +2,7 @@
 using System;
 using System.Threading.Tasks;
 using HarmonyLib;
+using HarmonyLibTests.Patching;
 using TestLibrary;
 
 namespace HarmonyLibTests.Assets
@@ -21,6 +22,28 @@ namespace HarmonyLibTests.Assets
 		public static int Postfix(int __result) => __result + 5;
 	}
 
+	[HarmonyPatch(typeof(AsyncPatching), nameof(AsyncPatching.ClassicTextAsync))]
+	public static class ClassicRefTaskStringPrefix
+	{
+		public static bool Prefix(ref Task<string> __result)
+		{
+			__result = Task.FromResult("prefix");
+			return false;
+		}
+	}
+
+#if NETCOREAPP
+	[HarmonyPatch(typeof(AsyncPatching), nameof(AsyncPatching.ClassicValueTextAsync))]
+	public static class ClassicRefValueTaskStringPrefix
+	{
+		public static bool Prefix(ref ValueTask<string> __result)
+		{
+			__result = new ValueTask<string>("prefix");
+			return false;
+		}
+	}
+#endif
+
 #if NET11_0_OR_GREATER
 	[HarmonyPatch(typeof(InFlightTargets), nameof(InFlightTargets.RunAsync))]
 	public static class InFlightPatch
@@ -35,6 +58,86 @@ namespace HarmonyLibTests.Assets
 		{
 			AsyncTargets.Events.Add("prefix:ref");
 			__result = Task.FromResult(100);
+			return false;
+		}
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync))]
+	public static class AsyncRefTaskUnassignedPrefix
+	{
+		public static bool Prefix(ref Task<int> __result) => true;
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync))]
+	public static class AsyncRefTaskRunOriginalPrefix
+	{
+		public static bool Prefix(ref Task<int> __result, ref bool __runOriginal)
+		{
+			__result = Task.FromResult(100);
+			__runOriginal = false;
+			return true;
+		}
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync))]
+	public static class AsyncMixedRunOriginalPrefixes
+	{
+		[HarmonyPrefix, HarmonyPriority(Priority.First)]
+		public static bool Direct(ref int __result)
+		{
+			__result = 100;
+			return false;
+		}
+
+		[HarmonyPrefix, HarmonyPriority(Priority.Last)]
+		public static bool Channel(ref Task<int> __result, ref bool __runOriginal)
+		{
+			__result = Task.FromResult(999);
+			return true;
+		}
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.DoAsync))]
+	public static class AsyncRefVoidTaskRunOriginalPrefix
+	{
+		public static bool Prefix(ref Task __result, ref bool __runOriginal)
+		{
+			__result = Task.Run(() => AsyncTargets.Events.Add("await:void"));
+			__runOriginal = false;
+			return true;
+		}
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.DoAsync))]
+	public static class AsyncVoidRunOriginalPrefix
+	{
+		public static void Prefix(ref Task __result, ref bool __runOriginal)
+		{
+			__result = Task.Run(() => AsyncTargets.Events.Add("await:void"));
+			__runOriginal = false;
+		}
+	}
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync))]
+	public static class AsyncRefTaskSkippingUnassignedPrefix
+	{
+		public static bool Prefix(ref Task<int> __result) => false;
+	}
+
+#if NETCOREAPP
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumValueAsync))]
+	public static class AsyncRefValueTaskUnassignedPrefix
+	{
+		public static bool Prefix(ref ValueTask<int> __result) => true;
+	}
+#endif
+
+	[HarmonyPatch(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync))]
+	public static class AsyncDirectIntPrefix
+	{
+		public static bool Prefix(ref int __result)
+		{
+			__result = 100;
 			return false;
 		}
 	}
@@ -121,6 +224,33 @@ namespace HarmonyLibTests.Assets
 		{
 			AsyncPrefixTargets.Events.Add("prefix:ref");
 			__result = Task.FromResult("prefix");
+			return false;
+		}
+	}
+
+	[HarmonyPatch(typeof(AsyncPrefixTargets), nameof(AsyncPrefixTargets.TextAsync))]
+	public static class AsyncRefTextResultPrefix
+	{
+		public static bool Prefix(ref string __result)
+		{
+			AsyncPrefixTargets.Events.Add("prefix:direct");
+			__result = "prefix";
+			return false;
+		}
+	}
+
+	[HarmonyPatch(typeof(AsyncPrefixTargets), nameof(AsyncPrefixTargets.ValueTextAsync))]
+	public static class AsyncRefValueTaskStringPrefix
+	{
+		public static bool Prefix(ref ValueTask<string> __result)
+		{
+			AsyncPrefixTargets.Events.Add("prefix:valuetasktext");
+			__result = new ValueTask<string>(Task.Run(async () =>
+			{
+				AsyncPrefixTargets.Events.Add("await:valuetasktext");
+				await Task.Yield();
+				return "prefix";
+			}));
 			return false;
 		}
 	}
