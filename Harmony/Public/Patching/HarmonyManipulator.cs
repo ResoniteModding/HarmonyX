@@ -64,6 +64,7 @@ public class HarmonyManipulator
 	private Type awaitableResultType;
 	private Type awaitableResultValueType;
 	private MethodInfo awaitableResultPatch;
+	private VariableDefinition awaitableResultRequested;
 
 	private Type ReturnType => _returnType ??= AccessTools.GetIlReturnType(original);
 
@@ -201,12 +202,24 @@ public class HarmonyManipulator
 
 		// If runOriginal flag exists, we need to add more logic to the method end
 		var postProcessTarget = returnValueVar != null ? il.DeclareLabel() : returnLabel;
+		VariableDefinition runOriginalBefore = null;
 
 		foreach (var prefix in prefixes)
 		{
 			var method = prefix.method;
 			var start = il.DeclareLabel();
 			il.MarkLabel(start);
+
+			// A prefix requests the channel by returning false or by clearing __runOriginal
+			var ownsRunOriginal = AccessTools.IsRuntimeAsync(original) && method.GetParameters()
+				.Any(parameter => parameter.Name == RunOriginalParam &&
+				                  parameter.ParameterType.OpenRefType() == typeof(bool));
+			if (ownsRunOriginal)
+			{
+				runOriginalBefore ??= il.DeclareVariable(typeof(bool));
+				il.Emit(OpCodes.Ldloc, runOriginal);
+				il.Emit(OpCodes.Stloc, runOriginalBefore);
+			}
 
 			EmitCallParameter(method, PatchCallSite.Prefix, out var tmpInstanceBoxingVar, out var tmpObjectVar, out var resultRefInvoke, out var tmpBoxVars);
 			il.Emit(OpCodes.Call, method);
@@ -218,9 +231,24 @@ public class HarmonyManipulator
 						$"Prefix patch {method.FullDescription()} has return type {method.ReturnType}, but only `bool` or `void` are permitted",
 						original, method);
 
+				if (awaitableResultPatch == method)
+				{
+					// Keep the result on the stack for EmitRunOriginalAnd while OR-ing its inverse
+					il.Emit(OpCodes.Dup);
+					il.Emit(OpCodes.Ldc_I4_0);
+					il.Emit(OpCodes.Ceq);
+					il.Emit(OpCodes.Ldloc, awaitableResultRequested);
+					il.Emit(OpCodes.Or);
+					il.Emit(OpCodes.Stloc, awaitableResultRequested);
+					if (ownsRunOriginal)
+						EmitAwaitableResultRequestedFromRunOriginal(runOriginalBefore, runOriginal);
+				}
+
 				if (canModifyControlFlow)
 					EmitRunOriginalAnd(runOriginal);
 			}
+			else if (awaitableResultPatch == method && ownsRunOriginal)
+				EmitAwaitableResultRequestedFromRunOriginal(runOriginalBefore, runOriginal);
 
 			if (prefix.hasArgsArrayArg)
 				EmitAssignRefsFromArgsArray(variables[ArgsArrayVar]);
@@ -243,9 +271,25 @@ public class HarmonyManipulator
 		if (awaitableResultType is not null)
 		{
 			var noAwait = il.DeclareLabel();
+			il.Emit(OpCodes.Ldloc, awaitableResultRequested);
+			il.Emit(OpCodes.Brfalse, noAwait);
 			il.Emit(OpCodes.Ldloc, runOriginal);
 			il.Emit(OpCodes.Brtrue, noAwait);
-			il.Emit(OpCodes.Ldloc, variables[AwaitableResultVar]);
+
+			if (awaitableResultType.IsValueType)
+				il.Emit(OpCodes.Ldloc, variables[AwaitableResultVar]);
+			else
+			{
+				// A prefix can skip without assigning a result; leave the current result instead of awaiting null
+				var hasAwaitable = il.DeclareLabel();
+				il.Emit(OpCodes.Ldloc, variables[AwaitableResultVar]);
+				il.Emit(OpCodes.Dup);
+				il.Emit(OpCodes.Brtrue, hasAwaitable);
+				il.Emit(OpCodes.Pop);
+				il.Emit(OpCodes.Br, noAwait);
+				il.MarkLabel(hasAwaitable);
+			}
+
 			EmitAwait(awaitableResultType, awaitableResultPatch);
 			if (awaitableResultValueType is not null)
 				EmitResultStore(awaitableResultValueType, returnValueVar);
@@ -695,6 +739,18 @@ public class HarmonyManipulator
 		il.Emit(OpCodes.Stloc, runOriginal);
 	}
 
+	private void EmitAwaitableResultRequestedFromRunOriginal(VariableDefinition runOriginalBefore, VariableDefinition runOriginal)
+	{
+		il.Emit(OpCodes.Ldloc, awaitableResultRequested);
+		il.Emit(OpCodes.Ldloc, runOriginalBefore);
+		il.Emit(OpCodes.Ldloc, runOriginal);
+		il.Emit(OpCodes.Ldc_I4_0);
+		il.Emit(OpCodes.Ceq);
+		il.Emit(OpCodes.And);
+		il.Emit(OpCodes.Or);
+		il.Emit(OpCodes.Stloc, awaitableResultRequested);
+	}
+
 	// The prefix hands back a value of its own type; a value type needs boxing when the local holds a reference
 	private void EmitResultStore(Type valueType, VariableDefinition returnValueVar)
 	{
@@ -1102,18 +1158,21 @@ public class HarmonyManipulator
 
 						if (variables.TryGetValue(AwaitableResultVar, out var awaitableResultVar))
 						{
-							if (awaitableResultVar.VariableType.FullName != parameterType.FullName)
+							if (awaitableResultType != parameterType)
 								throw new InvalidHarmonyPatchArgumentException(
-									$"Prefix {patch.FullDescription()} declares {parameterType.FullName} {ResultVar}, but another prefix declares {awaitableResultVar.VariableType.FullName} {ResultVar}",
+									$"Prefix {patch.FullDescription()} declares {parameterType.FullName} {ResultVar}, but another prefix declares {awaitableResultType.FullName} {ResultVar}",
 									original, patch);
 						}
 						else
 						{
 							awaitableResultVar = variables[AwaitableResultVar] = il.DeclareVariable(parameterType);
+							awaitableResultRequested = il.DeclareVariable(typeof(bool));
+							il.Emit(OpCodes.Ldc_I4_0);
+							il.Emit(OpCodes.Stloc, awaitableResultRequested);
 							awaitableResultType = parameterType;
 							awaitableResultValueType = awaitableValueType;
-							awaitableResultPatch = patch;
 						}
+						awaitableResultPatch = patch;
 						il.Emit(OpCodes.Ldloca, awaitableResultVar);
 						continue;
 					}

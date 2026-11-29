@@ -129,6 +129,14 @@ public static class AsyncPrefixTargets
 		Events.Add("original:end");
 		return 5;
 	}
+
+	public static async ValueTask<string> ValueTextAsync(string value)
+	{
+		Events.Add("original:start");
+		await Task.Yield();
+		Events.Add("original:end");
+		return value;
+	}
 }
 #endif
 

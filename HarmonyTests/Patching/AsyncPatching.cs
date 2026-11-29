@@ -18,6 +18,20 @@ namespace HarmonyLibTests.Patching
 			return a + b;
 		}
 
+		internal static async Task<string> ClassicTextAsync(string value)
+		{
+			await Task.Yield();
+			return value;
+		}
+
+#if NETCOREAPP
+		internal static async ValueTask<string> ClassicValueTextAsync(string value)
+		{
+			await Task.Yield();
+			return value;
+		}
+#endif
+
 		static async Task<int> ClassicSumPostfix(Task<int> __result)
 		{
 			return await __result;
@@ -58,6 +72,44 @@ namespace HarmonyLibTests.Patching
 
 			Assert.AreEqual(5, result);
 		}
+
+		[Test]
+		public void Test_ClassicAsyncPrefix_RefTaskResult()
+		{
+			var target = AccessTools.Method(typeof(AsyncPatching), nameof(ClassicTextAsync));
+			var prefix = AccessTools.Method(typeof(ClassicRefTaskStringPrefix), nameof(ClassicRefTaskStringPrefix.Prefix));
+			var instance = new Harmony("test.async.classic.reftask");
+			try
+			{
+				instance.Patch(target, prefix: new HarmonyMethod(prefix));
+
+				Assert.AreEqual("prefix", ClassicTextAsync("original").GetAwaiter().GetResult());
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+#if NETCOREAPP
+		[Test]
+		public void Test_ClassicAsyncPrefix_RefValueTaskResult()
+		{
+			var target = AccessTools.Method(typeof(AsyncPatching), nameof(ClassicValueTextAsync));
+			var prefix = AccessTools.Method(typeof(ClassicRefValueTaskStringPrefix), nameof(ClassicRefValueTaskStringPrefix.Prefix));
+			var instance = new Harmony("test.async.classic.refvaluetask");
+			try
+			{
+				instance.Patch(target, prefix: new HarmonyMethod(prefix));
+
+				Assert.AreEqual("prefix", ClassicValueTextAsync("original").GetAwaiter().GetResult());
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+#endif
 
 #if NET11_0_OR_GREATER
 		[TestCase(typeof(AsyncRefTaskOfTResultPatch), nameof(AsyncTargets.RefSumAsync))]
@@ -264,6 +316,105 @@ namespace HarmonyLibTests.Patching
 		}
 
 		[Test]
+		public void Test_AsyncRefTaskPrefix_RunOriginalSkip_UsesChannel()
+		{
+			AsyncTargets.Reset();
+			var instance = new Harmony("test.async.reftask.runoriginal");
+			try
+			{
+				instance.PatchAll(typeof(AsyncRefTaskRunOriginalPrefix));
+
+				var result = AsyncTargets.SumAsync(2, 3).GetAwaiter().GetResult();
+
+				Assert.AreEqual(100, result);
+				CollectionAssert.DoesNotContain(AsyncTargets.Events, "original:start");
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+		[Test]
+		public void Test_AsyncRefTaskPrefix_RunOriginalOwnedByEarlierPrefix_KeepsDirectResult()
+		{
+			AsyncTargets.Reset();
+			var instance = new Harmony("test.async.reftask.runoriginal.mixed");
+			try
+			{
+				instance.PatchAll(typeof(AsyncMixedRunOriginalPrefixes));
+
+				var result = AsyncTargets.SumAsync(2, 3).GetAwaiter().GetResult();
+
+				Assert.AreEqual(100, result);
+				CollectionAssert.DoesNotContain(AsyncTargets.Events, "original:start");
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+		[Test]
+		public void Test_AsyncRefVoidTaskPrefix_RunOriginalSkip_AwaitsChannel()
+		{
+			AsyncTargets.Reset();
+			var instance = new Harmony("test.async.refvoidtask.runoriginal");
+			try
+			{
+				instance.PatchAll(typeof(AsyncRefVoidTaskRunOriginalPrefix));
+
+				AsyncTargets.DoAsync().GetAwaiter().GetResult();
+
+				CollectionAssert.Contains(AsyncTargets.Events, "await:void");
+				CollectionAssert.DoesNotContain(AsyncTargets.Events, "original:start");
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+		[Test]
+		public void Test_AsyncVoidPrefix_RunOriginalSkip_AwaitsChannel()
+		{
+			AsyncTargets.Reset();
+			var instance = new Harmony("test.async.void.runoriginal");
+			try
+			{
+				instance.PatchAll(typeof(AsyncVoidRunOriginalPrefix));
+
+				AsyncTargets.DoAsync().GetAwaiter().GetResult();
+
+				CollectionAssert.Contains(AsyncTargets.Events, "await:void");
+				CollectionAssert.DoesNotContain(AsyncTargets.Events, "original:start");
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+		[Test]
+		public void Test_AsyncRefTaskSkippingUnassignedPrefix_KeepsDirectResult()
+		{
+			AsyncTargets.Reset();
+			var target = AccessTools.Method(typeof(AsyncTargets), nameof(AsyncTargets.SumAsync));
+			var instance = new Harmony("test.async.reftask.unassigned.skip");
+			try
+			{
+				instance.Patch(target, prefix: new HarmonyMethod(AccessTools.Method(typeof(AsyncRefTaskSkippingUnassignedPrefix), nameof(AsyncRefTaskSkippingUnassignedPrefix.Prefix))));
+				instance.Patch(target, prefix: new HarmonyMethod(AccessTools.Method(typeof(AsyncDirectIntPrefix), nameof(AsyncDirectIntPrefix.Prefix))));
+
+				Assert.AreEqual(100, AsyncTargets.SumAsync(2, 3).GetAwaiter().GetResult());
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+		[Test]
 		public void Test_AsyncRefValueTaskPrefix_ReplacesResult()
 		{
 			AsyncTargets.Reset();
@@ -273,6 +424,28 @@ namespace HarmonyLibTests.Patching
 				instance.PatchAll(typeof(AsyncRefValueTaskPrefix));
 
 				Assert.AreEqual(200, AsyncTargets.SumValueAsync(2, 3).GetAwaiter().GetResult());
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+		[TestCase(typeof(AsyncRefTaskUnassignedPrefix), nameof(AsyncTargets.SumAsync))]
+		[TestCase(typeof(AsyncRefValueTaskUnassignedPrefix), nameof(AsyncTargets.SumValueAsync))]
+		public void Test_MixedDirectAndUnassignedAwaitableChannels_PreserveDirectResult(Type channelPatchType, string targetName)
+		{
+			AsyncTargets.Reset();
+			var target = AccessTools.Method(typeof(AsyncTargets), targetName);
+			var instance = new Harmony($"test.async.mixed.{channelPatchType.Name}");
+			try
+			{
+				instance.Patch(target, prefix: new HarmonyMethod(AccessTools.Method(channelPatchType, "Prefix")));
+				instance.Patch(target, prefix: new HarmonyMethod(AccessTools.Method(typeof(AsyncDirectIntPrefix), nameof(AsyncDirectIntPrefix.Prefix))));
+
+				Assert.AreEqual(100, targetName == nameof(AsyncTargets.SumAsync)
+					? AsyncTargets.SumAsync(2, 3).GetAwaiter().GetResult()
+					: AsyncTargets.SumValueAsync(2, 3).GetAwaiter().GetResult());
 			}
 			finally
 			{
@@ -370,6 +543,47 @@ namespace HarmonyLibTests.Patching
 				var result = AsyncPrefixTargets.TextAsync("original").GetAwaiter().GetResult();
 
 				Assert.AreEqual("prefix", result);
+				CollectionAssert.DoesNotContain(AsyncPrefixTargets.Events, "original:start");
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+		[Test]
+		public void Test_RuntimeAsyncDirectResultPrefix_ReplacesResult()
+		{
+			AsyncPrefixTargets.Reset();
+			var instance = new Harmony("test.async.refdirect");
+			try
+			{
+				instance.PatchAll(typeof(AsyncRefTextResultPrefix));
+
+				var result = AsyncPrefixTargets.TextAsync("original").GetAwaiter().GetResult();
+
+				Assert.AreEqual("prefix", result);
+				CollectionAssert.DoesNotContain(AsyncPrefixTargets.Events, "original:start");
+			}
+			finally
+			{
+				instance.UnpatchSelf();
+			}
+		}
+
+		[Test]
+		public void Test_AsyncRefValueTaskStringPrefix_AwaitsAndSkipsOriginal()
+		{
+			AsyncPrefixTargets.Reset();
+			var instance = new Harmony("test.async.refvaluetasktext");
+			try
+			{
+				instance.PatchAll(typeof(AsyncRefValueTaskStringPrefix));
+
+				var result = AsyncPrefixTargets.ValueTextAsync("original").GetAwaiter().GetResult();
+
+				Assert.AreEqual("prefix", result);
+				CollectionAssert.Contains(AsyncPrefixTargets.Events, "await:valuetasktext");
 				CollectionAssert.DoesNotContain(AsyncPrefixTargets.Events, "original:start");
 			}
 			finally
