@@ -36,6 +36,25 @@ namespace HarmonyLib
 			return AllHarmonyArguments(attributes);
 		}
 
+		/// <summary>Resolves HarmonyArgument renames for a patch method's parameters</summary>
+		/// <param name="method">Patch method</param>
+		/// <returns>The patch parameters and their effective names</returns>
+		///
+		internal static List<(ParameterInfo param, string realName)> GetParametersWithRealNames(this MethodInfo method)
+		{
+			var baseArgs = method.GetArgumentAttributes();
+			if (method.DeclaringType is not null)
+				baseArgs = baseArgs.Union(method.DeclaringType.GetArgumentAttributes());
+
+			return method.GetParameters().Select(p =>
+			{
+				var arg = p.GetArgumentAttribute();
+				if (arg != null)
+					return (p, arg.OriginalName ?? p.Name);
+				return (p, baseArgs.GetRealName(p.Name, null) ?? p.Name);
+			}).ToList();
+		}
+
 		internal static string GetRealName(this IEnumerable<HarmonyArgument> attributes, string name, string[] originalParameterNames)
 		{
 			var attribute = attributes.FirstOrDefault(p => p.OriginalName == name);

@@ -961,7 +961,7 @@ namespace HarmonyLib
 		/// <param name="method">Method to inspect</param>
 		/// <returns>True when the method implementation flags mark the method as runtime-async</returns>
 		///
-		public static bool IsRuntimeAsync(MethodBase method)
+		internal static bool IsRuntimeAsync(MethodBase method)
 		{
 			if (method is null || method is ConstructorInfo) return false;
 			try
@@ -971,6 +971,7 @@ namespace HarmonyLib
 			}
 			catch
 			{
+				// Dynamic and unsupported methods are not runtime-async; keep the original detection behavior.
 				return false;
 			}
 		}

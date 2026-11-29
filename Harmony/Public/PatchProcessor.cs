@@ -152,7 +152,7 @@ namespace HarmonyLib
 
 			lock (locker)
 			{
-				PatchFunctions.ValidateRuntimeAsyncResults(original, prefix, postfix, finalizer);
+				PatchFunctions.ValidateRuntimeAsyncPatchSet(original, prefix, postfix, finalizer);
 
 				var patchInfo = original.ToPatchInfo();
 
