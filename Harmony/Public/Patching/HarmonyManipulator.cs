@@ -64,6 +64,7 @@ public class HarmonyManipulator
 	private Type awaitableResultType;
 	private Type awaitableResultValueType;
 	private MethodInfo awaitableResultPatch;
+	private VariableDefinition awaitableResultRequested;
 
 	private Type ReturnType => _returnType ??= AccessTools.GetIlReturnType(original);
 
@@ -217,6 +218,8 @@ public class HarmonyManipulator
 			EmitCallParameter(method, HarmonyPatchType.Prefix, out var tmpInstanceBoxingVar, out var tmpObjectVar, out var resultRefInvoke, out var tmpBoxVars);
 			il.Emit(OpCodes.Call, method);
 
+			// Only await the channel when its owning prefix reports a skip; a true prefix does not supply the skipped result
+			var ownsAwaitableResult = awaitableResultPatch == method;
 			if (!AccessTools.IsVoid(method.ReturnType))
 			{
 				if (method.ReturnType != typeof(bool))
@@ -224,8 +227,26 @@ public class HarmonyManipulator
 						$"Prefix patch {method.FullDescription()} has return type {method.ReturnType}, but only `bool` or `void` are permitted",
 						original, method);
 
+				if (ownsAwaitableResult)
+				{
+					var prefixResult = il.DeclareVariable(typeof(bool));
+					il.Emit(OpCodes.Stloc, prefixResult);
+					il.Emit(OpCodes.Ldloc, awaitableResultRequested);
+					il.Emit(OpCodes.Ldloc, prefixResult);
+					il.Emit(OpCodes.Ldc_I4_0);
+					il.Emit(OpCodes.Ceq);
+					il.Emit(OpCodes.Or);
+					il.Emit(OpCodes.Stloc, awaitableResultRequested);
+					il.Emit(OpCodes.Ldloc, prefixResult);
+				}
+
 				if (canModifyControlFlow)
 					EmitRunOriginalAnd(runOriginal);
+			}
+			else if (ownsAwaitableResult)
+			{
+				il.Emit(OpCodes.Ldc_I4_1);
+				il.Emit(OpCodes.Stloc, awaitableResultRequested);
 			}
 
 			if (prefix.hasArgsArrayArg)
@@ -249,6 +270,8 @@ public class HarmonyManipulator
 		if (awaitableResultType is not null)
 		{
 			var noAwait = il.DeclareLabel();
+			il.Emit(OpCodes.Ldloc, awaitableResultRequested);
+			il.Emit(OpCodes.Brfalse, noAwait);
 			il.Emit(OpCodes.Ldloc, runOriginal);
 			il.Emit(OpCodes.Brtrue, noAwait);
 
@@ -1100,10 +1123,13 @@ public class HarmonyManipulator
 					if (variables.TryGetValue(AwaitableResultVar, out var awaitableResultVar) is false)
 					{
 						awaitableResultVar = variables[AwaitableResultVar] = il.DeclareVariable(parameterType);
+						awaitableResultRequested = il.DeclareVariable(typeof(bool));
+						il.Emit(OpCodes.Ldc_I4_0);
+						il.Emit(OpCodes.Stloc, awaitableResultRequested);
 						awaitableResultType = parameterType;
 						awaitableResultValueType = awaitableValueType;
-						awaitableResultPatch = patch;
 					}
+					awaitableResultPatch = patch;
 					il.Emit(OpCodes.Ldloca, awaitableResultVar);
 					continue;
 				}
